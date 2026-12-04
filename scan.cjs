@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 
 const stateDir = path.resolve(process.env.OPENCLAW_STATE_DIR || path.join(os.homedir(), '.openclaw'), 'workspace', 'uestc-bbs-watch-state');
 const cursorFile = path.join(stateDir, 'cursor.json');
+const watchesFile = path.join(stateDir, 'watches.json');
 const defaultExcludes = /�ѳ�|����|����|�ѽ��|��Ԥ[����]|��|����|�г���|����|����|���|����|����|����|^(?:[\[��(��]\s*)*(?:��(?!��|��|��|��|ʰ)|��(?!��|ְ|��))/u;
 
 function normalize(value) {
@@ -79,29 +80,34 @@ function scan(mode, input, watches, cursor) {
   return { initial, checked: rows.size, overlap: cursor === 0 || Math.min(...ids) <= cursor, matches, latest: Math.max(latest, cursor) };
 }
 
+function loadWatchState() {
+  const cursor = read(cursorFile, { latest: 0 }).latest;
+  if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('Invalid saved cursor');
+  return { cursor, configured: read(watchesFile, []) };
+}
+
+function executeScan(mode, input, { cursor, configured }) {
+  const watches = groups(mode === 'preview' && input.watches ? input.watches : configured);
+  if (mode === 'run' && !watches.length) return 'NO_REPLY';
+  const result = scan(mode, input, watches, cursor);
+  if (mode === 'run') save(cursorFile, { latest: result.latest });
+  return result;
+}
+
 if (require.main === module) {
   try {
     const [mode, inputName] = process.argv.slice(2);
-    const watchesFile = path.join(stateDir, 'watches.json');
-    const cursor = read(cursorFile, { latest: 0 }).latest;
-    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('Invalid saved cursor');
-    const configured = read(watchesFile, []);
+    const state = loadWatchState();
+    const { cursor, configured } = state;
     if (mode === 'status') {
       groups(configured);
       console.log(JSON.stringify({ cursor, watches: configured }));
     } else if (['preview', 'run'].includes(mode) && /^input-[a-z0-9-]{1,60}\.json$/.test(inputName || '')) {
       const inputFile = path.join(stateDir, inputName);
       const input = read(inputFile);
-      const watches = groups(mode === 'preview' && input.watches ? input.watches : configured);
-      if (mode === 'run' && !watches.length) {
-        fs.unlinkSync(inputFile);
-        console.log('NO_REPLY');
-      } else {
-        const result = scan(mode, input, watches, cursor);
-        fs.unlinkSync(inputFile);
-        if (mode === 'run') save(cursorFile, { latest: result.latest });
-        console.log(JSON.stringify(result));
-      }
+      const result = executeScan(mode, input, state);
+      fs.unlinkSync(inputFile);
+      console.log(typeof result === 'string' ? result : JSON.stringify(result));
     } else {
       throw new Error('Usage: node scan.cjs status | (preview|run) input-<label>.json');
     }
@@ -111,4 +117,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { groups, scan };
+module.exports = { executeScan, groups, loadWatchState, scan };
